@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+// OpenAI import를 조건부로 처리
+let OpenAI: any = null;
+let openai: any = null;
+
+// API 키가 있을 때만 OpenAI 초기화
+if (process.env.OPENAI_API_KEY) {
+  try {
+    OpenAI = require('openai').default;
+    openai = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+    });
+  } catch (error) {
+    console.warn('OpenAI initialization failed:', error);
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,6 +28,14 @@ export async function POST(request: NextRequest) {
       estimatedPayment,
       possibilityPercent
     } = await request.json();
+
+    // API 키가 없거나 OpenAI가 초기화되지 않은 경우 폴백 응답
+    if (!openai || !process.env.OPENAI_API_KEY) {
+      return NextResponse.json({
+        explanation: getFailbackExplanation(qualification, possibilityPercent, monthlyIncome, estimatedPayment),
+        tokensUsed: 0
+      });
+    }
 
     const prompt = `
 개인회생 가능성 분석 결과를 바탕으로 사용자에게 친근하고 이해하기 쉬운 설명을 작성해주세요.
@@ -58,7 +77,7 @@ export async function POST(request: NextRequest) {
     });
 
     const explanation = completion.choices[0]?.message?.content?.trim() || 
-      "분석이 완료되었습니다. 자세한 내용은 전문가 상담을 통해 확인해보세요.";
+      getFailbackExplanation(qualification, possibilityPercent, monthlyIncome, estimatedPayment);
 
     return NextResponse.json({
       explanation,
@@ -68,10 +87,37 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('OpenAI API Error:', error);
     
-    // 폴백 메시지
+    // 에러 발생 시 폴백 메시지 반환
+    const {
+      qualification,
+      possibilityPercent,
+      monthlyIncome,
+      estimatedPayment
+    } = await request.json();
+    
     return NextResponse.json({
-      explanation: "현재 상황을 종합해보면, 개인회생 절차를 진행해볼 만한 조건으로 보입니다. 다만 개인별 상황에 따라 결과가 달라질 수 있으니, 정확한 판단을 위해 전문가 상담을 받아보시길 권합니다.",
+      explanation: getFailbackExplanation(qualification, possibilityPercent, monthlyIncome, estimatedPayment),
       tokensUsed: 0
     });
+  }
+}
+
+// 폴백 설명 생성 함수
+function getFailbackExplanation(
+  qualification: boolean, 
+  possibilityPercent: number, 
+  monthlyIncome: number, 
+  estimatedPayment: number
+): string {
+  if (!qualification) {
+    return "현재 입력하신 정보로는 개인회생 법정 요건에 미달하는 것으로 보입니다. 정확한 판단을 위해 전문가 상담을 받아보시길 권합니다.";
+  }
+  
+  if (possibilityPercent >= 70) {
+    return `월소득 ${monthlyIncome?.toLocaleString()}원 기준으로 개인회생이 가능해 보입니다. 예상 변제금 ${estimatedPayment?.toLocaleString()}원으로 3-5년간 변제하시면 됩니다. 다만 개인별 상황에 따라 달라질 수 있으니 전문가 상담을 받아보세요.`;
+  } else if (possibilityPercent >= 40) {
+    return `현재 상황에서는 개인회생이 어려울 수도 있지만, 조건을 개선하면 가능할 수도 있습니다. 정확한 가능성 판단을 위해 개인회생 전문 법무사와 상담받아보시길 권합니다.`;
+  } else {
+    return `입력하신 조건으로는 개인회생보다 다른 채무 정리 방안이 더 적합할 수 있습니다. 개인파산이나 채무조정 등 다른 옵션도 검토해보시고, 전문가와 상담받아보세요.`;
   }
 }
